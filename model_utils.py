@@ -10,6 +10,25 @@ FEATURES = ['DEWP','TEMP','PRES','Iws','Is','Ir','PM_2.5_Lag_1','PM_2.5_Lag_3','
 RAW = ['year','month','day','hour','DEWP','TEMP','PRES','Iws','Is','Ir','cbwd','PM_2.5_Lag_1','PM_2.5_Lag_3','PM_2.5_Lag_24']
 NONNEG = ['Iws','Is','Ir','PM_2.5_Lag_1','PM_2.5_Lag_3','PM_2.5_Lag_24']
 DIRECTIONS = ['NE','NW','SE','cv']
+FEATURE_LABELS = {
+    'DEWP': 'Dew Point (°C)',
+    'TEMP': 'Temperatur (°C)',
+    'PRES': 'Tekanan Udara (hPa)',
+    'Iws': 'Akumulasi Angin (Iws)',
+    'Is': 'Akumulasi Salju (Is)',
+    'Ir': 'Akumulasi Hujan (Ir)',
+    'PM_2.5_Lag_1': 'PM2.5 1 Jam Lalu',
+    'PM_2.5_Lag_3': 'PM2.5 3 Jam Lalu',
+    'PM_2.5_Lag_24': 'PM2.5 24 Jam Lalu',
+    'hour_sin': 'Jam (sin)',
+    'hour_cos': 'Jam (cos)',
+    'month_sin': 'Bulan (sin)',
+    'month_cos': 'Bulan (cos)',
+    'cbwd_NE': 'Arah Angin: NE',
+    'cbwd_NW': 'Arah Angin: NW',
+    'cbwd_SE': 'Arah Angin: SE',
+    'cbwd_cv': 'Arah Angin: Variabel (cv)',
+}
 
 def encode(raw):
     raw = raw.copy()
@@ -46,3 +65,56 @@ def predict(bundle, raw):
 def load_bundle():
     # Only load trusted local artifacts, never arbitrary uploaded joblib files.
     return joblib.load(ARTIFACT)
+
+def explain_prediction(bundle, raw):
+    """Return (intercept, prediction, contributions_df) for a single-row input."""
+    if len(raw) != 1:
+        raise ValueError('explain_prediction membutuhkan tepat 1 baris input.')
+    if list(bundle['features']) != FEATURES:
+        raise ValueError('Schema model tidak cocok dengan notebook UTS.')
+    model = bundle['model']
+    if list(model.feature_names_in_) != FEATURES:
+        raise ValueError('Urutan fitur model tidak cocok.')
+    x = encode(raw)
+    values = x.iloc[0].to_numpy(dtype=float)
+    coefs = np.asarray(model.coef_, dtype=float)
+    intercept = float(model.intercept_)
+    contribs = values * coefs
+    pred = float(intercept + contribs.sum())
+    df = pd.DataFrame({
+        'Fitur': FEATURES,
+        'Label': [FEATURE_LABELS[f] for f in FEATURES],
+        'Nilai': values,
+        'Koefisien': coefs,
+        'Kontribusi': contribs,
+    })
+    df['AbsKontribusi'] = df['Kontribusi'].abs()
+    return intercept, pred, df
+
+def get_coefficients(bundle, reference_raw=None):
+    """Return model coefficients table, optionally with standardized effects from reference data."""
+    if list(bundle['features']) != FEATURES:
+        raise ValueError('Schema model tidak cocok dengan notebook UTS.')
+    model = bundle['model']
+    if list(model.feature_names_in_) != FEATURES:
+        raise ValueError('Urutan fitur model tidak cocok.')
+    coefs = np.asarray(model.coef_, dtype=float)
+    df = pd.DataFrame({
+        'Fitur': FEATURES,
+        'Label': [FEATURE_LABELS[f] for f in FEATURES],
+        'Koefisien': coefs,
+    })
+    if reference_raw is not None:
+        x_ref = encode(reference_raw)
+        stds = x_ref[FEATURES].std(ddof=0).to_numpy(dtype=float)
+        df['StdRef'] = stds
+        df['EfekTerstandar'] = coefs * stds
+    return df
+
+def sample_template_df():
+    """Return a small valid 3-row example DataFrame for batch CSV upload."""
+    return pd.DataFrame([
+        [2010, 1, 3, 0, -7.0, -6.0, 1027.0, 58.56, 4, 0, 'SE', 126.0, 164.0, 129.0],
+        [2010, 1, 3, 1, -8.0, -6.0, 1026.0, 61.69, 5, 0, 'SE', 90.0, 148.0, 148.0],
+        [2010, 1, 3, 2, -8.0, -6.0, 1026.0, 64.82, 6, 0, 'SE', 63.0, 126.0, 159.0],
+    ], columns=RAW)
